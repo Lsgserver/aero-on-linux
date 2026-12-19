@@ -1,40 +1,65 @@
 # Architektur
 
+## Ziel und Abgrenzung
+
+Aero on Linux besteht aus einem eigenen Compositor und einer eigenen Shell. Smithay liefert die Wayland-Protokollimplementierung, den winit-/EGL-Hintergrund und Rendering-Bausteine. Fensterverwaltung, Fokusregeln, Tastenkürzel, Shell-Zustand, Aero-Darstellung und Anwendungsstarts werden im Code dieses Projekts implementiert.
+
+Es gibt keine Abhängigkeit zu Hyprland, Quickshell, QML oder einer Hyprland-Konfiguration.
+
 ## Komponenten
 
-- **Hyprland**: Wayland-Compositor, Fensterverwaltung, Animationen, Transparenz und Blur.
-- **Quickshell**: native QML-Shell für Taskleiste, Startmenü, Anwendungssuche und Uhr.
-- **Hyprpaper**: Darstellung des mitgelieferten Desktop-Hintergrunds; zur Laufzeit optional.
-- **Desktop Entries**: vorhandene `.desktop`-Dateien liefern Anwendungen, Symbole und Startbefehle.
+- `src/main.rs`: Startargumente, Wayland-Socket, winit-Eventloop, Client-Annahme und Frame-Submission
+- `src/state.rs`: Compositor-Zustand, Output, `Space`, Fensterfokus, Maximieren und Prozessstarts
+- `src/handlers.rs`: Smithay-Handler und Delegates für Compositor, XDG-Shell, Seat, Shm, Output und Data Device
+- `src/focus.rs`: `FocusTarget` als gemeinsame Tastatur- und Pointer-Route für `WlSurface` und die egui-Shell
+- `src/input.rs`: Übersetzung der winit-Inputereignisse sowie globale Super- und Escape-Kürzel
+- `src/shell.rs`: egui-Oberfläche, Shell-Modell, Suchfilter, Aktionen und Bildschirmbereiche
+- `src/render.rs`: Aero-Verlauf, Rendering der Wayland-Fenster und Überlagerung der Shell
 
-## Datenfluss
+## Start und Client-Verbindung
 
-`shell/shell.qml` erzeugt über `Variants` für jeden verbundenen Bildschirm eine `AeroBar`. Die Uhr kommt aus `SystemClock`. Hyprland-Ereignisse aktualisieren Fenster-, Workspace- und Monitorinformationen.
+`main.rs` erzeugt zunächst ein `Display<Aero>` und bindet automatisch einen freien Wayland-Socket. Danach initialisiert Smithay den winit-Graphics-Backend mit einem `GlowRenderer`. `Aero::new` registriert die Wayland-Globals, erzeugt Output und Seat und initialisiert die interne Shell.
 
-`AeroBar` filtert `Hyprland.toplevels` nach dem eigenen Monitor. Ein Klick auf einen Fensterbutton ruft `focuswindow address:...` auf. `StartMenu` ist ein an die Taskleiste verankertes `PopupWindow`; `grabFocus` schließt es bei einem Klick außerhalb.
+Prozesse aus `--command` oder dem Terminal-Eintrag erben nicht den Socket der äußeren Session. `Aero::spawn` setzt ausdrücklich `WAYLAND_DISPLAY` auf den eigenen Socket und `XDG_CURRENT_DESKTOP` auf `Aero`.
 
-Das Startmenü liest `DesktopEntries.applications`, sortiert die Einträge und filtert sie reaktiv nach dem Suchtext. Das Starten erfolgt über `DesktopEntry.execute()`. Energieaktionen werden über Hyprland beziehungsweise `systemctl` erst nach einer Bestätigung ausgegeben.
+Neue Clients werden in die Eventloop aufgenommen. `display.dispatch_clients` verarbeitet ihre Wayland-Anfragen; anschließend wird ein Frame gezeichnet und an den winit-Backend übergeben.
 
-`PanelWindow` und `PopupWindow` verwenden `BackgroundEffect.blurRegion` für nativen Background-Blur. Die halbtransparenten Gradienten und Lichtkanten liegen in `Theme.qml` und den jeweiligen Komponenten.
+## Fenster und Fokus
 
-## Dateistruktur
+`XdgShellHandler::new_toplevel` übergibt neue Toplevels an `Aero::map_toplevel`. Dort erzeugt das Projekt ein Smithay-`Window`, mappt es mit versetzter Startposition in den eigenen `Space` und setzt den Tastaturfokus.
 
-- `hyprland/aero.conf`: Compositor-Effekte und Autostart
-- `shell/`: QML-Shell und wiederverwendbare Aero-Komponenten
-- `assets/`: generierter Original-Hintergrund
-- `scripts/run.sh`: Start in einer vorhandenen Hyprland-Session
-- `scripts/install.sh`: benutzerlokale Installation und Include-Datei
-- `scripts/generate_wallpaper.py`: deterministischer PNG-Generator ohne Bildbibliotheken
-- `scripts/validate.py` und `tests/`: statische Projekt- und Asset-Prüfungen
+`FocusTarget` besitzt zwei Varianten:
 
-## Installationsmodell
+- `Surface(WlSurface)` leitet Input an einen Wayland-Client weiter.
+- `Shell(EguiState)` leitet Input an die interne Desktop-Shell weiter.
 
-Die Installation erfolgt ausschließlich im Benutzerverzeichnis. Sie überschreibt die vorhandene Hyprland-Hauptkonfiguration nicht. Der Installer erzeugt eine separate Include-Datei; Nutzer binden diese einmalig per `source` ein.
+Dadurch können Wayland-Fenster und egui-Widgets dieselbe Seat-Infrastruktur verwenden, ohne die Shell als zusätzliches Wayland-Fenster zu betreiben. Ein Klick auf ein Fenster hebt es an und aktiviert es. Beim Öffnen der Shell wird der Fokus auf die Shell gelegt; beim Schließen erhält das vorherige Fenster den Fokus zurück.
 
-Der Launcher erzeugt seine Hyprpaper-Konfiguration zur Laufzeit unter `$XDG_RUNTIME_DIR` und verwendet absolute Pfade. Dadurch sind keine Expandierungen von `~` durch Hyprpaper erforderlich.
+Maximieren konfiguriert die Fläche oberhalb der Taskleiste. Die vorherige Position wird für das spätere Wiederherstellen gespeichert.
 
-## Grenzen des ersten Meilensteins
+## Shell
 
-Das Projekt schreibt keinen eigenen Compositor und emuliert keine Windows-API. Fensterrahmen werden durch Hyprland und die jeweiligen Toolkits der Anwendungen gezeichnet; ihr Aussehen kann daher zwischen GTK-, Qt- und XWayland-Anwendungen variieren. Der Aero-Look ist eine moderne Nachbildung, keine pixelgenaue Windows-7-Kopie.
+`ShellModel` hält Startmenü, Über-Dialog, Suchtext, Terminalverfügbarkeit und Statusmeldungen. `build_ui` erzeugt daraus die egui-Oberfläche und liefert eine `ShellAction` zurück. Erst `Aero::apply_shell_action` führt seiteneffektbehaftete Aktionen wie Fokuswechsel, Prozessstart oder Beenden aus.
 
-Nicht enthalten sind derzeit Fenster-Vorschauen, Jump Lists, Taskleisten-Minimieren und ein vollständiger System-Tray. Quickshell führt Desktop-Einträge mit `Terminal=true` laut eigener API ohne spezielles Terminal-Programm aus.
+Die derzeitigen Aktionen sind Terminal, Über und Beenden. Die Suche filtert diese Einträge; sie durchsucht noch keine Desktop-Einträge des Systems.
+
+Für Pointer-Hit-Tests besitzt das Projekt eigene Rechtecke für Taskleiste, Startmenü und Über-Dialog. Diese Geometrie wird mit den Unit-Tests gegen die Output-Grenzen geprüft.
+
+`smithay-egui 0.2.0` wertet `used_rect` nach dem egui-Passwechsel aus. `prime_egui_layout` führt deshalb beim Shell-Start einen verworfenen Layoutpass aus, damit bereits der erste echte Renderframe eine endliche Damage-Geometrie besitzt.
+
+## Rendering
+
+Pro Frame entsteht folgende Reihenfolge:
+
+1. `gradient_elements` erzeugt horizontale Farbstreifen für den eigenen blauen Hintergrund.
+2. `space::render_output` zeichnet Hintergrund und XDG-Fenster über den `OutputDamageTracker`.
+3. Die egui-Shell wird als transparentes Texturelement über dem Ergebnis gezeichnet.
+4. Wayland-Fenster erhalten Frame-Callbacks; Space und Popups werden aktualisiert.
+
+Die Shell ist damit eine echte interne Overlay-Ebene und kein QML-Fenster eines externen Programms.
+
+## Backend und Grenzen
+
+Der aktuelle Meilenstein verwendet ausschließlich `backend_winit`. Er läuft daher in einem Fenster einer vorhandenen Session und ist noch kein DRM/KMS-Compositor für einen direkten Konsolenstart.
+
+Ebenso fehlen bisher echte Glas-/Blur-Effekte, Server-Side-Decorations, interaktives Verschieben und Skalieren, Multi-Monitor-Unterstützung, XWayland und eine vollständige Anwendungs- oder Systemeinstellungsverwaltung.

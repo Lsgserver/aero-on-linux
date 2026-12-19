@@ -1,19 +1,21 @@
 SHELL := /bin/bash
 
-.PHONY: validate test wallpaper run install
+.PHONY: check fmt clippy test build run
 
-validate:
-	python3 scripts/validate.py
-	@for script in scripts/*.sh; do bash -n "$$script"; done
+check:
+	cargo check
 
-test: validate
-	python3 -m unittest discover -s tests -v
+fmt:
+	cargo fmt --check
 
-wallpaper:
-	python3 scripts/generate_wallpaper.py --output assets/aero-wallpaper.png
+clippy:
+	cargo clippy --all-targets -- -D warnings
+
+test:
+	cargo test
+
+build:
+	cargo build
 
 run:
-	./scripts/run.sh
-
-install:
-	./scripts/install.sh
+	cargo run
