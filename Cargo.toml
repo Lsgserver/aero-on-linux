@@ -1,0 +1,24 @@
+[package]
+name = "aero-on-linux"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+description = "Eigener Wayland-Compositor mit Windows-7-Aero-Inspiration"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+egui = "0.31"
+smithay-egui = "0.2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dependencies.smithay]
+version = "0.7.1"
+default-features = false
+features = [
+    "backend_winit",
+    "desktop",
+    "renderer_glow",
+    "wayland_frontend",
+]
